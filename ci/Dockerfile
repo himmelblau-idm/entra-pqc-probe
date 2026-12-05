@@ -7,6 +7,9 @@ ENV PATH="/opt/venv/bin:${PATH}" CARGO_PROFILE_DEV_DEBUG=0
 COPY requirements.txt .
 RUN pip install -r requirements.txt pexpect
 COPY .work/mittelblau /fixture
+COPY ci/version_fields.rs /fixture/tests/test-server/src/
+COPY ci/mittelblau-version-fields.patch /tmp/
+RUN cd /fixture && git apply /tmp/mittelblau-version-fields.patch
 RUN cargo build --locked --manifest-path /fixture/tests/test-server/Cargo.toml && \
     cp /fixture/tests/test-server/target/debug/mittelblau-test-server /usr/local/bin/
 COPY .work/libhimmelblau .work/libhimmelblau
@@ -17,5 +20,5 @@ COPY entra_probe entra_probe
 RUN cargo build --locked && cp target/debug/lib_probe_native.so entra_probe/_probe_native.so
 COPY tests tests
 COPY ci/mittelblau.py ci/
-RUN python -m unittest discover -s tests -v
+RUN cargo test --locked --test intune_versions && python -m unittest discover -s tests -v
 CMD ["python", "-m", "ci.mittelblau", "/usr/local/bin/mittelblau-test-server"]

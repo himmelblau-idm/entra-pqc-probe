@@ -24,7 +24,7 @@ jobs:
         run: |
           make prepare
           docker build -f ci/Dockerfile -t entra-probe-ci .
-      - name: Exercise the broker matrix on loopback
+      - name: Exercise protocol versions and the broker matrix on loopback
         run: |
           docker run --rm --network none \
             --add-host login.microsoftonline.com:127.0.0.1 \

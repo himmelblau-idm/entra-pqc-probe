@@ -1,0 +1,18 @@
+diff --git a/tests/test-server/src/main.rs b/tests/test-server/src/main.rs
+index 5600a21..8611a40 100644
+--- a/tests/test-server/src/main.rs
++++ b/tests/test-server/src/main.rs
+@@ -1,4 +1,5 @@
+ //! Disposable test server executable; never a production daemon.
++mod version_fields;
+ use anyhow::{Context, Result, bail};
+ use mittelblau::server::{EntraServer, Request};
+ use mittelblau_test_server::{TestServer, fixtures};
+@@ -48,6 +49,7 @@ fn main() -> Result<()> {
+                         .collect::<HashMap<_, _>>(),
+                     body,
+                 };
++                version_fields::record(directory, &request)?;
+                 let reply = backend.dispatch(&request)?;
+                 let mut response =
+                     tiny_http::Response::from_data(reply.body).with_status_code(reply.status);

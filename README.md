@@ -48,6 +48,32 @@ An unrestricted broker run attempts **208 joins** and up to **928 device asserti
 
 The broker does not have a negotiation field to request every conceivable session wrapper or response cipher. Those fields are observed on real responses, and an unfamiliar identifier remains reportable even if the local decoder rejects it. The initial matrix covers device join and PRT v3. Hello provisioning, PRT v2 renewal, and Intune application-layer crypto are outside this matrix.
 
+## Protocol versions
+
+The default run includes the version suite. To preview or run it independently:
+
+```sh
+python -m entra_probe plan --suite versions
+python -m entra_probe run --suite versions --tenant "$TENANT_ID" --username "$UPN"
+```
+
+Each operation sends its current version as a control, followed by three numeric successors. For example, discovery tests `1.9 → 1.10, 1.11, 2.0`, the Windows API bearer exchange tests `2.2 → 2.3, 2.4, 3.0`, and the PRT exchange tests `3.0 → 3.1, 3.2, 4.0`. A three-part version such as `2.0.1` gets a patch, minor and major increment. The offline plan shows library defaults. Join, DRS nonce and Hello use the tenant's advertised service version as their starting point when available. The suite changes one version input per experiment and holds the cryptographic profile at RSA-2048/RS256.
+
+| Operations | Version input |
+| --- | --- |
+| OIDC metadata, signing keys, Office federation discovery, Graph `/me` | Version in the URL path |
+| User realm, DRS discovery, nonce and join | `api-version` query parameter |
+| OAuth refresh, device authorization, nonce, broker issuance, signed authorization and exchange | OAuth endpoint path, including the unversioned v1 control where applicable. Device authorization stops when the code is issued. |
+| PRT issuance, v2 bearer exchange, renewal, device and user P2P certificates | `windows_api_version` form field |
+| PRT v3 exchange | `prt_protocol_version` form field, with a real signed request and access-token validation |
+| Legacy browser SSO and SID resolution | Signed refresh-token and device credential `windows_api_version` claims, SID lookup's signed `version` claim and outer `windows_api_version` |
+| Hello key registration (`--include-hello`) | Discovered key service `api-version` |
+| Intune (`--include-intune`) | Graph service endpoint discovery path and enrollment, details, status, policies and device-state `api-version` queries |
+
+A version-only run can join up to five Entra devices, four through the join matrix and one for the sealed-PRT workflows. Names and returned IDs are recorded for cleanup. Add `--include-hello` to register a disposable Hello public key. Add `--include-intune` to enroll up to four Intune devices, then exercise check-in against the control enrollment using the Linux broker identity and the tenant's service endpoints. Both switches also work with `plan --suite versions` and `run --suite all`.
+
+An OIDC document can be served from a new URL while still advertising the old issuer and token endpoint. The report records that alias. A valid response to a newer input with no independent version declaration is logged loudly as **accepted, version unconfirmed**. Explicit service advertisements have their own findings. Version tests use the existing message formats, so a rejection cannot exclude a newer protocol that requires different messages, keys or grants. A failed control is recorded and independent candidates are still attempted. Operations requiring a control certificate, PRT or Intune device use that control's artifacts.
+
 ## Evidence and Codex review
 
 The runner prints first-seen findings at CRITICAL level and commits each event to SQLite (`probe.sqlite` by default). Repeated observations remain in the event history. The tenant, case, stage, and evidence identifier determine whether an alert is new. First-run TLS and OIDC findings establish a local inventory. An advertised algorithm, an unfamiliar server response, and an end-to-end PRT exchange are reported as distinct outcomes.
@@ -62,6 +88,6 @@ Review requires a signed-in Codex CLI supporting `codex exec --ephemeral --ignor
 
 ## Tests
 
-`make test` builds the patched dependencies and runs the offline tests. GitHub Actions also builds the probe and a pinned Mittelblau test server, then tests OIDC metadata, checks a verified TLS handshake, and runs the normal CLI through interactive fixture login and the full broker matrix in a container with loopback networking only. CI checks individual server rejections, successful joins and encrypted PRT v3 exchanges. A failed login, local provider error or missing case fails the job. The server's accepted CSR algorithms, transport key formats and permitted PRT signatures are asserted independently.
+`make test` builds the patched dependencies and runs the offline tests. GitHub Actions also builds the probe and a pinned Mittelblau test server, then tests OIDC metadata, checks a verified TLS handshake, and runs the normal CLI through interactive fixture login and the full broker matrix in a container with loopback networking only. CI checks individual server rejections, successful joins and encrypted PRT v3 exchanges. A failed login, local provider error or missing case fails the job. CI also checks the outcomes of 100 version cases against Mittelblau, including catch-all routes and the rejected PRT 4.0 request. A test-only fixture observer checks the version values actually received in query strings, forms and signed credentials. A separate loopback receiver checks the five Intune operations, including the normal defaults after the overrides. The server's accepted CSR algorithms, transport key formats and permitted PRT signatures are asserted independently.
 
 Protocol references include [MS-DVRJ](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dvrj/fbac29b8-92dd-4757-8fd9-c004b9efb6e3), [MS-OAPXBC session-key response](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-oapxbc/d3f8893c-a715-412a-97d1-5ffed2c3b3d5), [CNG ML-KEM public blobs](https://learn.microsoft.com/en-us/windows/win32/seccng/bcrypt/ns-bcrypt-bcrypt_mlkem_key_blob) and the [IANA JOSE registry](https://www.iana.org/assignments/jose/jose.xhtml).
