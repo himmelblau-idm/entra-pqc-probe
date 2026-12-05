@@ -7,7 +7,7 @@ import sys
 import uuid
 from contextlib import closing
 
-from . import broker, crypto, discovery
+from . import broker, crypto, discovery, versions
 from .report import Report, StopRun, review
 
 
@@ -23,14 +23,19 @@ def filters(parser):
 def main(argv=None):
     p = argparse.ArgumentParser(description="Measure Entra cryptographic interoperability")
     commands = p.add_subparsers(dest="command", required=True)
-    filters(commands.add_parser("plan", help="list broker cases offline"))
+    plan = commands.add_parser("plan", help="list cases offline")
+    plan.add_argument("--suite", choices=("broker", "versions"), default="broker")
+    filters(plan)
     run = commands.add_parser("run", help="interactive tenant measurements")
     run.add_argument("--tenant", type=uuid.UUID, required=True, help="test tenant GUID")
     run.add_argument("--username", help="test account UPN, required for broker tests")
-    run.add_argument("--suite", choices=("broker", "metadata", "tls", "all"), default="all")
+    run.add_argument("--suite", choices=("broker", "metadata", "tls", "versions", "all"), default="all")
     run.add_argument("--interval", type=float, default=2, help="seconds between cases (default 2)")
     run.add_argument("--db", default="probe.sqlite")
     run.add_argument("--codex", action="store_true", help="review this run's original evidence after collection")
+    for parser in (plan, run):
+        parser.add_argument("--include-hello", action="store_true", help="register a disposable Hello key in version tests")
+        parser.add_argument("--include-intune", action="store_true", help="enroll disposable Intune devices and test check-in versions")
     filters(run)
     ai = commands.add_parser("review", help="send an existing run to Codex")
     ai.add_argument("--run", required=True)
@@ -41,6 +46,17 @@ def main(argv=None):
     if args.command == "review":
         with closing(sqlite3.connect(args.db)) as db:
             review(db, args.run)
+        return 0
+    if args.suite not in ("versions", "all") and (args.include_hello or args.include_intune):
+        p.error("--include-hello and --include-intune require the versions suite")
+    if args.suite == "versions" and (args.start != 1 or args.limit is not None or args.device or
+                                     args.transport or args.csr or args.assertion):
+        p.error("--start, --limit and crypto filters apply to broker cases")
+    if args.command == "plan" and args.suite == "versions":
+        for site, base in versions.DEFAULTS.items():
+            if (site == "hello-key" and not args.include_hello) or (site.startswith("intune-") and not args.include_intune):
+                continue
+            print(f"{site} control={base} candidates={','.join(versions.candidates(base))}")
         return 0
     cases = list(broker.matrix(args.device or crypto.DEVICES, args.transport or crypto.TRANSPORTS,
                                args.csr, args.assertion))
@@ -57,8 +73,8 @@ def main(argv=None):
         return 0
     if not math.isfinite(args.interval) or args.interval < 0:
         p.error("--interval must be finite and non-negative")
-    if args.suite in ("all", "broker") and not args.username:
-        p.error("--username is required for broker tests")
+    if args.suite in ("all", "broker", "versions") and not args.username:
+        p.error("--username is required for broker and version tests")
     tenant = str(args.tenant)
     report = Report(args.db, tenant)
     stopped = False
@@ -67,11 +83,14 @@ def main(argv=None):
             discovery.metadata(tenant, report)
         if args.suite in ("tls", "all"):
             discovery.tls(report, args.interval)
-        if args.suite in ("broker", "all"):
+        if args.suite in ("versions", "broker", "all"):
             from ._probe_native import Session
-            logging.info("Up to %d test devices will be joined", len(cases))
             session = Session(tenant, args.username)
-            broker.run(session, cases, report, args.interval)
+            if args.suite in ("versions", "all"):
+                versions.run(session, tenant, args.username, report, args.interval, args.include_hello, args.include_intune)
+            if args.suite in ("broker", "all"):
+                logging.info("Up to %d additional test devices will be joined", len(cases))
+                broker.run(session, cases, report, args.interval)
     except StopRun as exc:
         stopped = True
         logging.error("Run stopped: %s", exc)

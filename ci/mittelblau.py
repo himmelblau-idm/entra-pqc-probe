@@ -71,6 +71,66 @@ def expectations(db):
           f"{len(exchanges)} PRT v3 exchanges, {len(errors)} expected server rejections", flush=True)
 
 
+def version_expectations(db):
+    # Independent of the production catalog. Several Mittelblau handlers
+    # ignore a version selector while others reject it or advertise v2.
+    expected = {}
+    def group(sites, numbers, candidate, failed_control=None):
+        for site in sites.split():
+            for index, version in enumerate(numbers.split()):
+                expected[f"{site}={version}"] = candidate if index else (failed_control or "control succeeded")
+    hint = "accepted, version unconfirmed"
+    group("oidc", "2.0 2.1 2.2 3.0", "different version advertised")
+    group("jwks", "2.0 2.1 2.2 3.0", 404)
+    group("graph-me", "1.0 1.1 1.2 2.0", 404)
+    group("federation", "2.1 2.2 2.3 3.0", 404)
+    group("drs-nonce oauth-nonce-path prt-issue-path hello-key legacy-authorize-path", "1.0 1.1 1.2 2.0", hint)
+    group("drs-join prt-issue-windows oauth-refresh-path oauth-device-code-path", "2.0 2.1 2.2 3.0", hint)
+    group("legacy-renew", "2.2 2.3 2.4 3.0", hint)
+    group("legacy-sso-device legacy-sso-refresh", "2.0.1 2.0.2 2.1 3.0", hint)
+    group("user-realm", "2.1 2.2 2.3 3.0", hint)
+    group("drs-discovery", "1.9 1.10 1.11 2.0", hint)
+    group("prt-exchange-protocol", "3.0 3.1 3.2 4.0", 400)
+    group("prt-exchange-path", "2.0 2.1 2.2 3.0", 400)
+    group("legacy-p2p-device", "2.0 2.1 2.2 3.0", 400, 400)
+    group("legacy-p2p-user", "1.0 1.1 1.2 2.0", 400, 400)
+    group("legacy-bearer", "2.2 2.3 2.4 3.0", 400, 400)
+    group("legacy-sid-windows", "2.2 2.3 2.4 3.0", 404, 404)
+    group("legacy-sid-payload", "1.0 1.1 1.2 2.0", 404, 404)
+    rows = db.execute("SELECT profile,outcome,evidence FROM events WHERE stage='protocol version'").fetchall()
+    assert Counter(row[0] for row in rows) == Counter(expected.keys()), "missing or duplicate version requests"
+    for profile, outcome, evidence in rows:
+        data = json.loads(evidence)
+        actual = data.get("status") if outcome == "error" else outcome
+        assert actual == expected[profile], (profile, expected[profile], outcome, data)
+        if outcome == "different version advertised":
+            assert data["declared"] == "2.0", data
+    print(f"{len(rows)} protocol version observations matched Mittelblau expectations", flush=True)
+
+
+def version_fields(root, tenant, domain):
+    rows = [json.loads(line) for line in (root / "versions.jsonl").read_text().splitlines()]
+    def fields(path):
+        return [row["fields"] for row in rows if row["path"] == path]
+
+    for path, numbers in [(f"/{domain}/Discover", "1.9 1.10 1.11 2.0"),
+                          (f"/EnrollmentServer/nonce/{tenant}/", "1.0 1.1 1.2 2.0"),
+                          ("/EnrollmentServer/device/", "2.0 2.1 2.2 3.0"),
+                          ("/EnrollmentServer/key/", "1.0 1.1 1.2 2.0")]:
+        assert {row["api-version"] for row in fields(path)} == set(numbers.split()), path
+
+    for version in ("3.0", "3.1", "3.2", "4.0"):
+        assert {"prt_protocol_version": version} in fields(f"/{tenant}/oauth2/v2.0/token")
+    for version in ("2.0.1", "2.0.2", "2.1", "3.0"):
+        for first, other in [("x-ms-devicecredential", "x-ms-refreshtokencredential"),
+                             ("x-ms-refreshtokencredential", "x-ms-devicecredential")]:
+            assert {first: version, other: "2.0.1"} in fields(f"/{tenant}/oauth2/authorize")
+    for version in ("2.2", "2.3", "2.4", "3.0"):
+        assert {"signed.version": "1.0", "windows_api_version": version} in fields(f"/{tenant}/sidtoname")
+    for version in ("1.0", "1.1", "1.2", "2.0"):
+        assert {"signed.version": version, "windows_api_version": "2.2"} in fields(f"/{tenant}/sidtoname")
+
+
 def main():
     binary = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as directory:
@@ -106,20 +166,25 @@ def main():
             # application-layer algorithms. Check a real verified TLS handshake.
             from entra_probe.discovery import handshake
             handshake("login.microsoftonline.com", "X25519", "TLS_AES_256_GCM_SHA384", ca_file=root / "ca.pem")
-            db_file = root / "run.sqlite"
-            args = ["-m", "entra_probe", "run", "--suite", "broker", "--interval", "0",
-                    "--db", str(db_file), "--tenant", fixture["tenant"], "--username", fixture["user"]]
-            cli = pexpect.spawn(sys.executable, args, encoding="utf-8", env=env, timeout=900)
-            try:
-                cli.logfile_read = sys.stdout
-                cli.expect_exact("Authentication code: ")
-                cli.sendline(fixture["tap"])
-                cli.expect(pexpect.EOF)
-            finally:
-                cli.close()
-            assert cli.exitstatus == 2, f"expected new observations, got exit {cli.exitstatus}"
-            with closing(sqlite3.connect(db_file)) as db:
-                expectations(db)
+            for suite, extra in [("versions", ["--include-hello"]), ("broker", [])]:
+                db_file = root / f"{suite}.sqlite"
+                args = ["-m", "entra_probe", "run", "--suite", suite, "--interval", "0",
+                        "--db", str(db_file), "--tenant", fixture["tenant"], "--username", fixture["user"], *extra]
+                cli = pexpect.spawn(sys.executable, args, encoding="utf-8", env=env, timeout=900)
+                try:
+                    cli.logfile_read = sys.stdout
+                    cli.expect_exact("Authentication code: ")
+                    cli.sendline(fixture["tap"])
+                    cli.expect(pexpect.EOF)
+                finally:
+                    cli.close()
+                assert cli.exitstatus == 2, f"expected new observations, got exit {cli.exitstatus}"
+                with closing(sqlite3.connect(db_file)) as db:
+                    if suite == "versions":
+                        version_expectations(db)
+                        version_fields(root, fixture["tenant"], fixture["domain"])
+                    else:
+                        expectations(db)
         finally:
             server.terminate()
             server.wait(timeout=10)

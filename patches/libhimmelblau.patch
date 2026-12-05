@@ -1,8 +1,16 @@
 diff --git a/src/auth.rs b/src/auth.rs
-index 7159ff1..78eb5e7 100644
+index 7159ff1..3d76868 100644
 --- a/src/auth.rs
 +++ b/src/auth.rs
-@@ -154,6 +154,40 @@ const DRS_RESOURCE: &str = "https://enrollment.manage.microsoft.com/";
+@@ -18,6 +18,7 @@
+ 
+ use crate::aadsts_err_gen::AADSTSError;
+ use crate::error::{ErrorResponse, MsalError, AUTH_PENDING};
++use crate::probe_versions::{self, Field};
+ #[cfg(feature = "broker")]
+ use crate::ssh::{
+     build_ssh_certificate_request_form, parse_ssh_certificate_response, ssh_rsa_public_key_to_jwk,
+@@ -154,6 +155,40 @@ const DRS_RESOURCE: &str = "https://enrollment.manage.microsoft.com/";
  const INTUNE_RESOURCE: &str = "0000000a-0000-0000-c000-000000000000";
  const HIMMELBLAU_REDIRECT_URI: &str = "himmelblau://Himmelblau.EntraId.BrokerPlugin";
  
@@ -43,7 +51,25 @@ index 7159ff1..78eb5e7 100644
  #[derive(Debug, Deserialize)]
  pub struct SidToName {
      pub upn: String,
-@@ -1899,7 +1933,7 @@ impl<'de> Deserialize<'de> for OnPremTgt {
+@@ -1423,7 +1458,7 @@ impl RefreshTokenCredentialPayload {
+             ua_redirect_uri: None,
+             x_client_platform: None,
+             win_ver: os_release,
+-            windows_api_version: Some("2.0.1".to_string()),
++            windows_api_version: Some(probe_versions::value(Field::RefreshCredential, "2.0.1")),
+         })
+     }
+ }
+@@ -1460,7 +1495,7 @@ impl DeviceCredentialPayload {
+             ua_redirect_uri: None,
+             x_client_platform: None,
+             win_ver: os_release,
+-            windows_api_version: Some("2.0.1".to_string()),
++            windows_api_version: Some(probe_versions::value(Field::DeviceCredential, "2.0.1")),
+         })
+     }
+ }
+@@ -1899,7 +1934,7 @@ impl<'de> Deserialize<'de> for OnPremTgt {
  #[cfg(feature = "broker")]
  #[derive(Clone, Deserialize, Serialize, Zeroize, ZeroizeOnDrop)]
  #[cfg_attr(test, derive(Debug, Eq, PartialEq))]
@@ -52,7 +78,7 @@ index 7159ff1..78eb5e7 100644
      token_type: String,
      expires_in: String,
      ext_expires_in: String,
-@@ -1923,6 +1957,10 @@ struct PrimaryRefreshToken {
+@@ -1923,6 +1958,10 @@ struct PrimaryRefreshToken {
  
  #[cfg(feature = "broker")]
  impl PrimaryRefreshToken {
@@ -63,7 +89,7 @@ index 7159ff1..78eb5e7 100644
      fn name(&self) -> String {
          self.id_token.name.clone()
      }
-@@ -2009,11 +2047,10 @@ impl SessionKey {
+@@ -2009,11 +2048,10 @@ impl SessionKey {
      }
  
      fn decipher_prt_v3(
@@ -76,7 +102,7 @@ index 7159ff1..78eb5e7 100644
      ) -> Result<Jwe, MsalError> {
          if jwe.get_alg_enc() != (JweAlg::DIRECT, JweEnc::A256GCM) {
              return Err(MsalError::CryptoFail(
-@@ -2027,7 +2064,7 @@ impl SessionKey {
+@@ -2027,7 +2065,7 @@ impl SessionKey {
          let context = STANDARD.decode(context).map_err(|e| {
              MsalError::InvalidBase64(format!("Invalid PRT response context: {}", e))
          })?;
@@ -85,6 +111,59 @@ index 7159ff1..78eb5e7 100644
          let sealed_session_key = tpm
              .seal_data(storage_key, derived_key)
              .map_err(|e| MsalError::TPMFail(format!("Failed sealing PRT response key: {:?}", e)))?;
+@@ -2413,7 +2451,7 @@ impl ClientApplication {
+ 
+         let resp = self
+             .client
+-            .post(format!("{}/oauth2/v2.0/token", self.authority()?))
++            .post(probe_versions::token_url(&self.authority()?, "2.0"))
+             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+             .header(header::ACCEPT, "application/json")
+             .form(&params)
+@@ -2421,12 +2459,9 @@ impl ClientApplication {
+             .await
+             .map_err(|e| MsalError::request_failed(&e))?;
+         if resp.status().is_success() {
+-            let token: UserToken = resp
+-                .json()
+-                .await
+-                .map_err(|e| MsalError::InvalidJson(format!("{}", e)))?;
+-
+-            Ok(token)
++            probe_json(resp).await
++        } else if probe_versions::measuring() {
++            Err(probe_http_error(resp).await)
+         } else {
+             let json_resp: ErrorResponse = resp
+                 .json()
+@@ -2862,7 +2897,11 @@ impl PublicClientApplication {
+ 
+         let resp = self
+             .client()
+-            .post(format!("{}/oauth2/v2.0/devicecode", self.authority()?))
++            .post(format!(
++                "{}/oauth2/v{}/devicecode",
++                self.authority()?,
++                probe_versions::value(Field::OAuthPath, "2.0")
++            ))
+             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+             .header(header::ACCEPT, "application/json")
+             .form(&params)
+@@ -2870,11 +2909,9 @@ impl PublicClientApplication {
+             .await
+             .map_err(|e| MsalError::request_failed(&e))?;
+         if resp.status().is_success() {
+-            let json_resp: DeviceAuthorizationResponse = resp
+-                .json()
+-                .await
+-                .map_err(|e| MsalError::InvalidJson(format!("{}", e)))?;
+-            Ok(json_resp)
++            probe_json(resp).await
++        } else if probe_versions::measuring() {
++            Err(probe_http_error(resp).await)
+         } else {
+             let json_resp: ErrorResponse = resp
+                 .json()
 @@ -5797,7 +5834,7 @@ impl BrokerClientApplication {
      }
  
@@ -103,7 +182,35 @@ index 7159ff1..78eb5e7 100644
          &self,
          refresh_token: &str,
      ) -> Result<UserToken, MsalError> {
-@@ -6639,17 +6676,10 @@ impl BrokerClientApplication {
+@@ -6409,6 +6446,16 @@ impl BrokerClientApplication {
+             .await
+     }
+ 
++    pub async fn probe_scoped_token(
++        &self,
++        refresh: &str,
++        scope: &str,
++    ) -> Result<UserToken, MsalError> {
++        self.app
++            .acquire_token_by_refresh_token(refresh, vec![scope])
++            .await
++    }
++
+     /// Initiate a Device Flow instance for enrollment, which will be
+     /// used in acquire_token_by_device_flow.
+     ///
+@@ -6609,8 +6656,8 @@ impl BrokerClientApplication {
+ 
+     // TODO: add condition here to support v2 endpoints?
+     #[tracing::instrument(level = "debug", skip_all)]
+-    async fn request_nonce(&self) -> Result<String, MsalError> {
+-        let token_endpoint = format!("{}/oauth2/token", self.authority()?);
++    pub async fn request_nonce(&self) -> Result<String, MsalError> {
++        let token_endpoint = probe_versions::token_url(&self.authority()?, "1.0");
+         self.request_nonce_from_endpoint(&token_endpoint).await
+     }
+ 
+@@ -6639,17 +6686,10 @@ impl BrokerClientApplication {
              .await
              .map_err(|e| MsalError::request_failed(&e))?;
          if resp.status().is_success() {
@@ -123,7 +230,27 @@ index 7159ff1..78eb5e7 100644
          }
      }
  
-@@ -7148,7 +7178,7 @@ impl BrokerClientApplication {
+@@ -7015,8 +7055,9 @@ impl BrokerClientApplication {
+         signed_jwt: &str,
+         windows_api_version: &str,
+     ) -> Result<P2PCertificateResponse, MsalError> {
++        let version = probe_versions::value(Field::WindowsApi, windows_api_version);
+         let params = [
+-            ("windows_api_version", windows_api_version),
++            ("windows_api_version", version.as_str()),
+             ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+             ("request", signed_jwt),
+         ];
+@@ -7039,6 +7080,8 @@ impl BrokerClientApplication {
+             resp.json()
+                 .await
+                 .map_err(|e| MsalError::InvalidJson(format!("{}", e)))
++        } else if probe_versions::measuring() {
++            Err(probe_http_error(resp).await)
+         } else {
+             let json_resp: ErrorResponse = resp
+                 .json()
+@@ -7148,7 +7191,7 @@ impl BrokerClientApplication {
      }
  
      #[tracing::instrument(level = "debug", skip_all)]
@@ -132,7 +259,7 @@ index 7159ff1..78eb5e7 100644
          &self,
          refresh_token: &str,
          cert: Option<&X509>,
-@@ -7317,7 +7347,7 @@ impl BrokerClientApplication {
+@@ -7317,15 +7360,16 @@ impl BrokerClientApplication {
      }
  
      #[tracing::instrument(level = "debug", skip_all)]
@@ -141,7 +268,26 @@ index 7159ff1..78eb5e7 100644
          &self,
          signed_jwt: &str,
      ) -> Result<PrimaryRefreshToken, MsalError> {
-@@ -7350,17 +7380,9 @@ impl BrokerClientApplication {
+         debug!("Acquiring User PRT via JWT");
+ 
+         // [MS-OAPXBC] 3.2.5.1.2 POST (Request for Primary Refresh Token)
++        let version = probe_versions::value(Field::WindowsApi, "2.0");
+         let params = [
+-            ("windows_api_version", "2.0"),
++            ("windows_api_version", version.as_str()),
+             ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+             ("request", signed_jwt),
+             ("client_info", "1"),
+@@ -7333,7 +7377,7 @@ impl BrokerClientApplication {
+         ];
+ 
+         // TODO: add condition here to support v2 endpoints?
+-        let url = format!("{}/oauth2/token", self.authority()?);
++        let url = probe_versions::token_url(&self.authority()?, "1.0");
+ 
+         let mut debug_payload = params;
+         debug_payload[2] = ("request", "**********");
+@@ -7350,17 +7394,9 @@ impl BrokerClientApplication {
              .await
              .map_err(|e| MsalError::request_failed(&e))?;
          if resp.status().is_success() {
@@ -161,7 +307,60 @@ index 7159ff1..78eb5e7 100644
          }
      }
  
-@@ -7789,6 +7811,32 @@ impl BrokerClientApplication {
+@@ -7672,9 +7708,10 @@ impl BrokerClientApplication {
+         let signed_jwt = self
+             .sign_session_key_jwt(&jwt, tpm, storage_key, transport_key, session_key)
+             .await?;
++        let version = probe_versions::value(Field::WindowsApi, "2.2");
+         let params = [
+             ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+-            ("windows_api_version", "2.2"),
++            ("windows_api_version", version.as_str()),
+             ("request", signed_jwt.as_str()),
+             ("client_id", client_id),
+             ("redirect_uri", redirect_uri),
+@@ -7715,6 +7752,8 @@ impl BrokerClientApplication {
+                 json_from_str(&response_text)
+                     .map_err(|e| MsalError::InvalidJson(format!("{}", e)))?
+             }
++        } else if probe_versions::measuring() {
++            return Err(probe_http_error(response).await);
+         } else {
+             let response: ErrorResponse = response
+                 .json()
+@@ -7777,6 +7816,31 @@ impl BrokerClientApplication {
+         }
+     }
+ 
++    /// Exercise the v2 JWT bearer form using a real sealed PRT and transport key.
++    pub async fn probe_legacy_bearer(
++        &self,
++        sealed: &SealedData,
++        tpm: &mut BoxedDynTpm,
++        storage: &StorageKey,
++    ) -> Result<UserToken, MsalError> {
++        let transport = self.transport_key(tpm, storage)?;
++        let cek = tpm.rs256_yield_cek(&transport);
++        let prt = self.unseal_user_prt(sealed, tpm, cek.as_ref().unwrap_or(storage))?;
++        let session = prt.session_key()?;
++        let redirect_uri = self.app.get_auth_redirect_uri(Some(BROKER_APP_ID), None);
++        self.exchange_prt_for_refresh_token_jwt_bearer(
++            &prt,
++            tpm,
++            storage,
++            &transport,
++            &session,
++            BROKER_APP_ID,
++            &redirect_uri,
++            Some("https://graph.microsoft.com"),
++        )
++        .await
++    }
++
+     #[allow(clippy::too_many_arguments)]
+     #[tracing::instrument(level = "debug", skip_all)]
+     async fn exchange_prt_for_access_token_v3(
+@@ -7789,6 +7853,32 @@ impl BrokerClientApplication {
          session_key: &SessionKey,
          #[cfg(feature = "on_behalf_of")] on_behalf_of_client_id: Option<&str>,
          #[cfg(feature = "redirect_uri")] redirect_uri: Option<&str>,
@@ -194,7 +393,16 @@ index 7159ff1..78eb5e7 100644
      ) -> Result<UserToken, MsalError> {
          let (client_id, redirect_uri) = self.token_client_and_redirect_uri(
              true,
-@@ -7820,7 +7868,7 @@ impl BrokerClientApplication {
+@@ -7798,7 +7888,7 @@ impl BrokerClientApplication {
+             #[cfg(feature = "redirect_uri")]
+             redirect_uri,
+         );
+-        let url = format!("{}/oauth2/v2.0/token", self.authority()?);
++        let url = probe_versions::token_url(&self.authority()?, "2.0");
+         let nonce = self.request_nonce_from_endpoint(&url).await?;
+         let now = SystemTime::now()
+             .duration_since(UNIX_EPOCH)
+@@ -7820,7 +7910,7 @@ impl BrokerClientApplication {
          let mut context = [0u8; 24];
          rand_bytes(&mut context)
              .map_err(|e| MsalError::CryptoFail(format!("Failed creating PRT context: {}", e)))?;
@@ -203,7 +411,19 @@ index 7159ff1..78eb5e7 100644
          let header = json!({
              "alg": "HS256",
              "typ": "JWT",
-@@ -7857,11 +7905,7 @@ impl BrokerClientApplication {
+@@ -7836,9 +7926,10 @@ impl BrokerClientApplication {
+         let signature = Self::hmac_sha256(&derived_key, signed_jwt.as_bytes())?;
+         signed_jwt.push('.');
+         URL_SAFE_NO_PAD.encode_string(signature, &mut signed_jwt);
++        let version = probe_versions::value(Field::PrtProtocol, "3.0");
+         let params = [
+             ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+-            ("prt_protocol_version", "3.0"),
++            ("prt_protocol_version", version.as_str()),
+             ("request", signed_jwt.as_str()),
+             ("client_id", client_id.as_str()),
+             ("redirect_uri", redirect_uri.as_str()),
+@@ -7857,11 +7948,7 @@ impl BrokerClientApplication {
              .await
              .map_err(|e| MsalError::request_failed(&e))?;
          if !response.status().is_success() {
@@ -216,7 +436,7 @@ index 7159ff1..78eb5e7 100644
          }
  
          let response_text = Zeroizing::new(
-@@ -7870,12 +7914,13 @@ impl BrokerClientApplication {
+@@ -7870,12 +7957,13 @@ impl BrokerClientApplication {
                  .await
                  .map_err(|e| MsalError::request_failed(&e))?,
          );
@@ -231,11 +451,177 @@ index 7159ff1..78eb5e7 100644
              json_from_slice(decrypted.payload())
                  .map_err(|e| MsalError::InvalidJson(format!("{}", e)))
          }
+@@ -8051,9 +8139,10 @@ impl BrokerClientApplication {
+             .sign_session_key_jwt(&jwt, tpm, storage_key, &transport_key, &session_key)
+             .await?;
+ 
++        let version = probe_versions::value(Field::WindowsApi, "2.2");
+         let mut params = vec![
+             ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+-            ("windows_api_version", "2.2"),
++            ("windows_api_version", version.as_str()),
+             ("request", &signed_jwt),
+             ("client_info", "1"),
+         ];
+@@ -8096,6 +8185,8 @@ impl BrokerClientApplication {
+             .map_err(|e| MsalError::InvalidJson(format!("{}", e)))?;
+             prt.clone_session_key(&mut new_prt);
+             self.seal_user_prt(&new_prt, tpm, prt_storage_key)
++        } else if probe_versions::measuring() {
++            Err(probe_http_error(resp).await)
+         } else {
+             let json_resp: ErrorResponse = resp
+                 .json()
+@@ -8640,10 +8731,14 @@ impl BrokerClientApplication {
+             params.push(("amr_values", "ngcmfa"));
+         }
+ 
+-        let base_url = if v2_endpoint {
+-            format!("{}/oAuth2/v2.0/authorize", self.authority()?)
+-        } else {
+-            format!("{}/oauth2/authorize", self.authority()?)
++        let base_url = match probe_versions::value(
++            Field::AuthorizePath,
++            if v2_endpoint { "2.0" } else { "1.0" },
++        )
++        .as_str()
++        {
++            "1.0" => format!("{}/oauth2/authorize", self.authority()?),
++            version => format!("{}/oAuth2/v{version}/authorize", self.authority()?),
+         };
+         let url: String = Url::parse_with_params(&base_url, &params)
+             .map_err(|e| MsalError::URLFormatFailed(format!("Failed encoding URL: {:?}", e)))?
+@@ -9746,7 +9841,7 @@ impl BrokerClientApplication {
+ 
+         let jwt_body = json!({
+             "win_ver": os_release,
+-            "version": "1.0",
++            "version": probe_versions::value(Field::SidPayload, "1.0"),
+             "nonce": nonce,
+             "username": username,
+         });
+@@ -9760,8 +9855,9 @@ impl BrokerClientApplication {
+ 
+         let signed_jwt = self.sign_jwt(&jwt, tpm, machine_key).await?;
+ 
++        let version = probe_versions::value(Field::WindowsApi, "2.2");
+         let form_body = serde_urlencoded::to_string([
+-            ("windows_api_version", "2.2"),
++            ("windows_api_version", version.as_str()),
+             ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+             ("signedRequest", &signed_jwt),
+         ])
+@@ -9784,6 +9880,8 @@ impl BrokerClientApplication {
+                 .await
+                 .map_err(|e| MsalError::RequestFailed(format!("{:?}", e)))?;
+             Ok(json_resp)
++        } else if probe_versions::measuring() {
++            Err(probe_http_error(resp).await)
+         } else {
+             Err(MsalError::RequestFailed(format!("{}", resp.status())))
+         }
 diff --git a/src/discovery.rs b/src/discovery.rs
-index a134f60..bf17f2d 100644
+index a134f60..7a3326c 100644
 --- a/src/discovery.rs
 +++ b/src/discovery.rs
-@@ -550,6 +550,25 @@ impl Services {
+@@ -23,6 +23,7 @@ use std::time::Duration;
+ #[cfg(feature = "ipvers")]
+ use crate::auth::IpVersion;
+ use crate::error::MsalError;
++use crate::probe_versions::{self, Field};
+ use base64::engine::general_purpose::STANDARD;
+ use base64::Engine;
+ use openssl::pkey::Public;
+@@ -390,7 +391,7 @@ pub struct Services {
+     #[serde(rename = "DeviceJoinResourceService")]
+     pub device_join_resource_service: Option<DeviceJoinResourceService>,
+     #[serde(rename = "NonceService")]
+-    nonce_service: Option<NonceService>,
++    pub nonce_service: Option<NonceService>,
+ }
+ 
+ impl Services {
+@@ -467,7 +468,13 @@ impl Services {
+ 
+         let url = Url::parse_with_params(
+             &format!("{}/{}/Discover", discovery_url, domain_name),
+-            &[("api-version", DRS_PROTOCOL_VERSION), ("managed", "True")],
++            &[
++                (
++                    "api-version",
++                    probe_versions::value(Field::ApiVersion, DRS_PROTOCOL_VERSION).as_str(),
++                ),
++                ("managed", "True"),
++            ],
+         )
+         .map_err(|e| MsalError::URLFormatFailed(format!("{}", e)))?;
+ 
+@@ -485,18 +492,11 @@ impl Services {
+             .await
+             .map_err(|e| MsalError::request_failed(&e))?;
+         if resp.status().is_success() {
+-            let mut json_resp: Services = resp
+-                .json()
+-                .await
+-                .map_err(|e| MsalError::InvalidJson(format!("{}", e)))?;
++            let mut json_resp: Services = crate::auth::probe_json(resp).await?;
+             json_resp.client = client;
+             Ok(json_resp)
+         } else {
+-            Err(MsalError::GeneralFailure(
+-                resp.text()
+-                    .await
+-                    .map_err(|e| MsalError::GeneralFailure(format!("{}", e)))?,
+-            ))
++            Err(crate::auth::probe_http_error(resp).await)
+         }
+     }
+ 
+@@ -517,11 +517,23 @@ impl Services {
+                     Some(service_version) => service_version,
+                     None => "1.0",
+                 };
+-                Url::parse_with_params(endpoint, &[("api-version", &service_version)])
+-                    .map_err(|e| MsalError::RequestFailed(format!("{:?}", e)))?
++                Url::parse_with_params(
++                    endpoint,
++                    &[(
++                        "api-version",
++                        probe_versions::value(Field::ApiVersion, service_version),
++                    )],
++                )
++                .map_err(|e| MsalError::RequestFailed(format!("{:?}", e)))?
+             }
+-            None => Url::parse_with_params(&fallback_endpoint, &[("api-version", "1.0")])
+-                .map_err(|e| MsalError::RequestFailed(format!("{:?}", e)))?,
++            None => Url::parse_with_params(
++                &fallback_endpoint,
++                &[(
++                    "api-version",
++                    probe_versions::value(Field::ApiVersion, "1.0"),
++                )],
++            )
++            .map_err(|e| MsalError::RequestFailed(format!("{:?}", e)))?,
+         };
+ 
+         let resp = self
+@@ -532,13 +544,10 @@ impl Services {
+             .await
+             .map_err(|e| MsalError::request_failed(&e))?;
+         if resp.status().is_success() {
+-            let json_resp: NonceResp = resp
+-                .json()
+-                .await
+-                .map_err(|e| MsalError::InvalidJson(format!("{:?}", e)))?;
++            let json_resp: NonceResp = crate::auth::probe_json(resp).await?;
+             Ok(json_resp.value)
+         } else {
+-            Err(MsalError::RequestFailed(format!("{}", resp.status())))
++            Err(crate::auth::probe_http_error(resp).await)
+         }
+     }
+ 
+@@ -550,6 +559,25 @@ impl Services {
          attrs: EnrollAttrs,
          transport_key: &Rsa<Public>,
          csr_der: &Vec<u8>,
@@ -261,21 +647,30 @@ index a134f60..bf17f2d 100644
      ) -> Result<(X509, String), MsalError> {
          let fallback_endpoint = format!("{}/EnrollmentServer/device/", DISCOVERY_URL);
          let (join_endpoint, service_version) = match &self.device_join_service {
-@@ -570,13 +589,6 @@ impl Services {
-         let url = Url::parse_with_params(join_endpoint, &[("api-version", service_version)])
-             .map_err(|e| MsalError::URLFormatFailed(format!("{}", e)))?;
+@@ -567,15 +595,14 @@ impl Services {
+             None => (&fallback_endpoint, "2.0"),
+         };
  
+-        let url = Url::parse_with_params(join_endpoint, &[("api-version", service_version)])
+-            .map_err(|e| MsalError::URLFormatFailed(format!("{}", e)))?;
+-
 -        let transport_key_blob: Vec<u8> = BcryptRsaKeyBlob::new(
 -            2048,
 -            &transport_key.e().to_vec(),
 -            &transport_key.n().to_vec(),
--        )
++        let url = Url::parse_with_params(
++            join_endpoint,
++            &[(
++                "api-version",
++                probe_versions::value(Field::ApiVersion, service_version),
++            )],
+         )
 -        .try_into()?;
--
++        .map_err(|e| MsalError::URLFormatFailed(format!("{}", e)))?;
+ 
          let payload = json!({
              "CertificateRequest": {
-                 "Type": "pkcs10",
-@@ -609,10 +621,7 @@ impl Services {
+@@ -609,10 +636,7 @@ impl Services {
              .await
              .map_err(|e| MsalError::request_failed(&e))?;
          if resp.status().is_success() {
@@ -287,7 +682,7 @@ index a134f60..bf17f2d 100644
              let cert = X509::from_pem(
                  format!(
                      "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----",
-@@ -635,11 +644,7 @@ impl Services {
+@@ -635,11 +659,7 @@ impl Services {
              };
              Ok((cert, device_id.to_string()))
          } else {
@@ -300,3 +695,186 @@ index a134f60..bf17f2d 100644
          }
      }
  
+@@ -683,8 +703,14 @@ impl Services {
+         let payload = json!({
+             "kngc": STANDARD.encode(key_blob),
+         });
+-        let url = Url::parse_with_params(endpoint, &[("api-version", service_version)])
+-            .map_err(|e| MsalError::URLFormatFailed(format!("{}", e)))?;
++        let url = Url::parse_with_params(
++            endpoint,
++            &[(
++                "api-version",
++                probe_versions::value(Field::ApiVersion, service_version),
++            )],
++        )
++        .map_err(|e| MsalError::URLFormatFailed(format!("{}", e)))?;
+ 
+         debug!("POST {}: {{ \"kngc\": <PUBLIC KEY> }}", url);
+ 
+@@ -705,9 +731,7 @@ impl Services {
+         if resp.status().is_success() {
+             Ok(())
+         } else {
+-            Err(MsalError::GeneralFailure(
+-                "Failed registering Key".to_string(),
+-            ))
++            Err(crate::auth::probe_http_error(resp).await)
+         }
+     }
+ }
+diff --git a/src/intune.rs b/src/intune.rs
+index 1e1e8ff..4b70ec4 100644
+--- a/src/intune.rs
++++ b/src/intune.rs
+@@ -18,6 +18,7 @@
+ use crate::auth::UserToken;
+ use crate::error::MsalError;
+ use crate::graph::IntuneServiceEndpoints;
++use crate::probe_versions::{self, Field};
+ use crate::EnrollAttrs;
+ use base64::Engine;
+ use chrono::{DateTime, Utc};
+@@ -576,7 +577,10 @@ fn device_state_query_parameters(
+     architecture: &str,
+ ) -> [(&'static str, String); 8] {
+     [
+-        ("api-version", "16.4".to_string()),
++        (
++            "api-version",
++            probe_versions::value(Field::ApiVersion, "16.4"),
++        ),
+         ("ssp", "LinuxCP".to_string()),
+         ("ssp-version", app_version.to_string()),
+         ("os", "Linux".to_string()),
+@@ -612,7 +616,10 @@ fn checkin_url(
+     Url::parse_with_params(
+         &format!("{}/{}", checkin_service_url, operation),
+         &[
+-            ("api-version", "1.0".to_string()),
++            (
++                "api-version",
++                probe_versions::value(Field::ApiVersion, "1.0"),
++            ),
+             ("client-version", app_version.to_string()),
+         ],
+     )
+@@ -627,7 +634,10 @@ fn policies_url(
+     Url::parse_with_params(
+         &format!("{}/policies/{}", checkin_service_url, intune_device_id),
+         &[
+-            ("api-version", "1.0".to_string()),
++            (
++                "api-version",
++                probe_versions::value(Field::ApiVersion, "1.0"),
++            ),
+             ("client-version", app_version.to_string()),
+         ],
+     )
+@@ -788,6 +798,9 @@ where
+             .await
+             .map_err(|e| MsalError::request_failed(&e))?;
+ 
++        if probe_versions::measuring() {
++            return Ok(resp);
++        }
+         let status = resp.status();
+         let Some(delay) = intune_retry_delay(status, retry_count) else {
+             return Ok(resp);
+@@ -809,6 +822,9 @@ where
+ 
+ #[tracing::instrument(level = "debug", skip_all)]
+ async fn http_status_error(operation: &str, resp: reqwest::Response) -> MsalError {
++    if probe_versions::measuring() {
++        return crate::auth::probe_http_error(resp).await;
++    }
+     let status = resp.status();
+     let body = match resp.text().await {
+         Ok(body) => sanitize_http_error_body(&body),
+@@ -1050,7 +1066,10 @@ impl IntuneForLinux {
+                 self.service_endpoints.get("LinuxEnrollmentService")?
+             ),
+             &[
+-                ("api-version", "1.0".to_string()),
++                (
++                    "api-version",
++                    probe_versions::value(Field::ApiVersion, "1.0"),
++                ),
+                 ("client-version", self.app_vers.clone()),
+             ],
+         )
+@@ -1136,11 +1155,7 @@ impl IntuneForLinux {
+             };
+             Ok((new_loadable_cert_key, json_resp.device_id))
+         } else {
+-            Err(MsalError::GeneralFailure(
+-                resp.text()
+-                    .await
+-                    .map_err(|e| MsalError::GeneralFailure(format!("{}", e)))?,
+-            ))
++            Err(crate::auth::probe_http_error(resp).await)
+         }
+     }
+ 
+diff --git a/src/lib.rs b/src/lib.rs
+index 3b40db8..c46e1c3 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -62,3 +62,5 @@ pub mod serializer;
+ pub mod aadsts_err_gen;
+ 
+ pub mod intune;
++
++pub mod probe_versions;
+diff --git a/src/probe_versions.rs b/src/probe_versions.rs
+new file mode 100644
+index 0000000..2a7d138
+--- /dev/null
++++ b/src/probe_versions.rs
+@@ -0,0 +1,46 @@
++//! Per-operation wire overrides for the manual interoperability probe.
++use std::future::Future;
++
++#[derive(Clone, Copy, PartialEq)]
++pub enum Field {
++    ApiVersion,
++    WindowsApi,
++    PrtProtocol,
++    OAuthPath,
++    AuthorizePath,
++    RefreshCredential,
++    DeviceCredential,
++    SidPayload,
++}
++
++tokio::task_local! {
++    static SELECTED: (Field, String);
++}
++
++pub async fn measure<T>(field: Field, version: &str, request: impl Future<Output = T>) -> T {
++    SELECTED.scope((field, version.to_owned()), request).await
++}
++
++pub fn value(field: Field, default: &str) -> String {
++    SELECTED
++        .try_with(|(selected, version)| {
++            if field == *selected {
++                version.as_str()
++            } else {
++                default
++            }
++            .to_owned()
++        })
++        .unwrap_or_else(|_| default.to_owned())
++}
++
++pub(crate) fn token_url(authority: &str, default: &str) -> String {
++    match value(Field::OAuthPath, default).as_str() {
++        "1.0" => format!("{authority}/oauth2/token"),
++        version => format!("{authority}/oauth2/v{version}/token"),
++    }
++}
++
++pub(crate) fn measuring() -> bool {
++    SELECTED.try_with(|_| ()).is_ok()
++}
