@@ -1,0 +1,6 @@
+[submodule "upstream/libhimmelblau"]
+	path = upstream/libhimmelblau
+	url = https://gitlab.com/samba-team/libhimmelblau.git
+[submodule "upstream/msal_example"]
+	path = upstream/msal_example
+	url = https://github.com/himmelblau-idm/msal_example.git
