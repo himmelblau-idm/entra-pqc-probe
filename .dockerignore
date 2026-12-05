@@ -1,0 +1,7 @@
+.git
+**/.git
+**/target
+**/__pycache__
+**/*.so
+*.sqlite*
+.venv

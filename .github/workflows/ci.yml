@@ -1,0 +1,33 @@
+name: Probe interoperability
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  mittelblau:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: himmelblau-idm/mittelblau
+          ref: 6a34b112dfed9e1e6d4d7a219f9f37be980fb9b6
+          path: .work/mittelblau
+          persist-credentials: false
+      - name: Build probe and Mittelblau
+        run: |
+          make prepare
+          docker build -f ci/Dockerfile -t entra-probe-ci .
+      - name: Exercise the broker matrix on loopback
+        run: |
+          docker run --rm --network none \
+            --add-host login.microsoftonline.com:127.0.0.1 \
+            --add-host enterpriseregistration.windows.net:127.0.0.1 \
+            --add-host graph.microsoft.com:127.0.0.1 \
+            --add-host odc.officeapps.live.com:127.0.0.1 entra-probe-ci

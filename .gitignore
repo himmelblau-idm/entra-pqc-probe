@@ -1,0 +1,6 @@
+/.work/
+/target/
+/.venv/
+/probe.sqlite*
+__pycache__/
+*.so

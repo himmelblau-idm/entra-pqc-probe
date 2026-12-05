@@ -1,0 +1,24 @@
+[package]
+name = "entra-pqc-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-only"
+
+[lib]
+name = "_probe_native"
+path = "native/src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+libhimmelblau = { path = ".work/libhimmelblau", features = ["set_timeout", "optional_mfa"] }
+msal_example = { path = ".work/msal_example" }
+kanidm-hsm-crypto = "0.4.0"
+crypto-glue = "0.2.2"
+pyo3 = { version = "0.29", features = ["extension-module"] }
+openssl = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+serde_json = "1"
+base64 = "0.23"
+rpassword = "7"
+zeroize = "1"
