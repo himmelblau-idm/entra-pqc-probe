@@ -35,7 +35,7 @@ python -m entra_probe run --suite broker --tenant "$TENANT_ID" --username "$UPN"
 python -m entra_probe run --tenant "$TENANT_ID" --username "$UPN" --codex
 ```
 
-An unrestricted broker run attempts **208 joins** and up to **928 device assertions**. Each accepted join creates a directory device. The log records its unique `pqc-probe-…` name before sending the request and its device ID on issuance, so you can reconcile and remove test devices afterward. Keys are ephemeral. Use `--start` and `--limit` with both `plan` and `run` to select the same slice when working within a device quota. The sequence starts with the control and first exercises single-role changes. Each accepted join is reused across all compatible assertion signatures. Runs are sequential and stop on throttling, HTTP authorization failures, or a server outage.
+An unrestricted broker run attempts **208 joins** and up to **928 device assertions**. Each accepted join creates a directory device. The database records its unique `pqc-probe-…` name before sending the request and its device ID on issuance, so you can reconcile and remove test devices afterward. Keys are ephemeral. Use `--start` and `--limit` with both `plan` and `run` to select the same slice when working within a device quota. The sequence starts with the control and first exercises single-role changes. Each accepted join is reused across all compatible assertion signatures. Runs are sequential and stop on throttling, HTTP authorization failures, or a server outage.
 
 | Stage | Inputs or evidence |
 | --- | --- |
@@ -72,19 +72,27 @@ Each operation sends its current version as a control, followed by three numeric
 
 A version-only run can join up to five Entra devices, four through the join matrix and one for the sealed-PRT workflows. Names and returned IDs are recorded for cleanup. Add `--include-hello` to register a disposable Hello public key. Add `--include-intune` to enroll up to four Intune devices, then exercise check-in against the control enrollment using the Linux broker identity and the tenant's service endpoints. Both switches also work with `plan --suite versions` and `run --suite all`.
 
-An OIDC document can be served from a new URL while still advertising the old issuer and token endpoint. The report records that alias. A valid response to a newer input with no independent version declaration is logged loudly as **accepted, version unconfirmed**. Explicit service advertisements have their own findings. Version tests use the existing message formats, so a rejection cannot exclude a newer protocol that requires different messages, keys or grants. A failed control is recorded and independent candidates are still attempted. Operations requiring a control certificate, PRT or Intune device use that control's artifacts.
+An OIDC document can be served from a new URL while still advertising the old issuer and token endpoint. The report records that alias. A valid response to a newer input with no independent version declaration appears in the report as **accepted, version unconfirmed**. Explicit service advertisements have their own findings. Version tests use the existing message formats, so a rejection cannot exclude a newer protocol that requires different messages, keys or grants. A failed control is recorded and independent candidates are still attempted. Operations requiring a control certificate, PRT or Intune device use that control's artifacts.
 
 ## Evidence and Codex review
 
-The runner prints first-seen findings at CRITICAL level and commits each event to SQLite (`probe.sqlite` by default). Repeated observations remain in the event history. The tenant, case, stage, and evidence identifier determine whether an alert is new. First-run TLS and OIDC findings establish a local inventory. An advertised algorithm, an unfamiliar server response, and an end-to-end PRT exchange are reported as distinct outcomes.
+Each run writes one Markdown file beside the SQLite database and prints its absolute path to stdout. Interactive authentication prompts still appear in the terminal. The default filename is `entra-probe-<run-uuid>.md`. Use `--output PATH` to choose a different file. Reports contain the original evidence, including server responses, and are created with owner-only permissions.
 
-DRS join and broker nonce, issuance and v3 HTTP errors retain status and original diagnostic text. New diagnostics are flagged even if they contain no recognizable algorithm name. The run UUID is printed at startup. Exit 0 means the run completed without a new finding, 2 means it completed with new findings (including diagnostics), and 1 means it stopped early. Consult the individual outcomes for failures on repeat runs.
+The report shows collection status, first-seen findings, changes in DRS advertisements, verified TLS handshakes, protocol-version outcomes and grouped diagnostics. Event references lead to the full evidence appendix. Each observation is also committed to SQLite as it arrives. The report includes the observations collected before a stop or interruption. Exit 0 means collection completed with no new findings, 2 means it completed with new findings, and 1 indicates a stopped run or a reporting or review error.
+
+Generate a report from an existing run without repeating measurements:
 
 ```sh
-python -m entra_probe review --run "$RUN_ID" --db probe.sqlite
+python -m entra_probe report --run "$RUN_ID" --db probe.sqlite
 ```
 
-Review requires a signed-in Codex CLI supporting `codex exec --ephemeral --ignore-user-config`. It passes every recorded observation, including routine results and the original recorded error bodies, without redaction. It runs after collection. Its analysis is printed to the terminal. The output never feeds back into the request matrix.
+To include a single Codex assessment, use `run --codex` during collection or `review` afterward:
+
+```sh
+python -m entra_probe review --run "$RUN_ID" --db probe.sqlite --output assessment.md
+```
+
+Review requires a signed-in Codex CLI supporting `codex exec --json --ephemeral --ignore-user-config`. Every recorded observation, including routine results and original error bodies, is passed without redaction. Large runs are reviewed in batches and synthesized into one assessment. A failed review leaves the evidence report available. Older databases can be reported on directly. Their completion status and historical first-seen counts are marked unavailable.
 
 ## Tests
 

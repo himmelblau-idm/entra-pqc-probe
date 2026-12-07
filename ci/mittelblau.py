@@ -131,6 +131,18 @@ def version_fields(root, tenant, domain):
         assert {"signed.version": version, "windows_api_version": "2.2"} in fields(f"/{tenant}/sidtoname")
 
 
+def check_report(db, directory, terminal_path):
+    run, status = db.execute("SELECT run,status FROM runs").fetchone()
+    assert status == "Completed", status
+    path = directory / f"entra-probe-{run}.md"
+    assert terminal_path == str(path), terminal_path
+    document = path.read_text()
+    count, last = db.execute("SELECT count(*),max(id) FROM events WHERE run=?", (run,)).fetchone()
+    assert f"**{count} observations**" in document
+    assert document.count("\n### Event ") == count
+    assert f"\n### Event {last}\n" in document
+
+
 def main():
     binary = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as directory:
@@ -155,9 +167,11 @@ def main():
                 raise RuntimeError("Mittelblau never became ready")
             metadata_db = root / "oidc.sqlite"
             metadata = subprocess.run([sys.executable, "-m", "entra_probe", "run", "--suite", "metadata",
-                                       "--tenant", fixture["tenant"], "--db", str(metadata_db)], env=env)
+                                       "--tenant", fixture["tenant"], "--db", str(metadata_db)],
+                                      env=env, capture_output=True, text=True)
             assert metadata.returncode == 2, "expected initial OIDC inventory"
             with closing(sqlite3.connect(metadata_db)) as db:
+                check_report(db, root, metadata.stdout.strip())
                 observed = db.execute("SELECT profile, evidence FROM events WHERE outcome='advertised'").fetchall()
                 assert any(profile == "v2/id_token_signing_alg_values_supported"
                            and json.loads(evidence)["value"] == "RS256" for profile, evidence in observed)
@@ -176,10 +190,12 @@ def main():
                     cli.expect_exact("Authentication code: ")
                     cli.sendline(fixture["tap"])
                     cli.expect(pexpect.EOF)
+                    terminal_path = cli.before.strip().splitlines()[-1]
                 finally:
                     cli.close()
                 assert cli.exitstatus == 2, f"expected new observations, got exit {cli.exitstatus}"
                 with closing(sqlite3.connect(db_file)) as db:
+                    check_report(db, root, terminal_path)
                     if suite == "versions":
                         version_expectations(db)
                         version_fields(root, fixture["tenant"], fixture["domain"])
