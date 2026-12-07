@@ -4,3 +4,4 @@
 /probe.sqlite*
 __pycache__/
 *.so
+entra-probe-*.md

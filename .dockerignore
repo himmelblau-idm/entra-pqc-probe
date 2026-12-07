@@ -5,3 +5,4 @@
 **/*.so
 *.sqlite*
 .venv
+entra-probe-*.md

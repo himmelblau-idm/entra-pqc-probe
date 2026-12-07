@@ -1,14 +1,14 @@
 import argparse
-import logging
 import math
 import os
 import sqlite3
 import sys
 import uuid
 from contextlib import closing
+from pathlib import Path
 
-from . import broker, crypto, discovery, versions
-from .report import Report, StopRun, review
+from . import broker, crypto, discovery, markdown, versions
+from .report import Report, ReviewError, StopRun, load_run, review
 
 
 def filters(parser):
@@ -18,6 +18,31 @@ def filters(parser):
     parser.add_argument("--transport", action="append", choices=crypto.TRANSPORTS)
     parser.add_argument("--csr", help="only this PKCS#10 signature algorithm")
     parser.add_argument("--assertion", help="only this device assertion signature algorithm")
+
+
+def report_path(database, run, output):
+    db = Path(database).resolve()
+    path = Path(output).absolute() if output else db.with_name(f"entra-probe-{run}.md")
+    if path.resolve() in {db, *(Path(str(db) + suffix) for suffix in ("-shm", "-wal", "-journal"))}:
+        raise ValueError("The report path would overwrite the evidence database")
+    return path
+
+
+def publish(args, run, with_codex):
+    path = report_path(args.db, run.id, args.output)
+    # Keep a usable file even if the reviewer is interrupted or unavailable.
+    markdown.save(path, run)
+    success = True
+    if with_codex:
+        try:
+            assessment = review(run.events)
+        except (ReviewError, KeyboardInterrupt) as exc:
+            assessment = f"Review incomplete. {exc or 'Interrupted by the runner.'}"
+            print("Codex review incomplete. See the report for details.", file=sys.stderr)
+            success = False
+        markdown.save(path, run, assessment)
+    print(path)
+    return success
 
 
 def main(argv=None):
@@ -37,16 +62,25 @@ def main(argv=None):
         parser.add_argument("--include-hello", action="store_true", help="register a disposable Hello key in version tests")
         parser.add_argument("--include-intune", action="store_true", help="enroll disposable Intune devices and test check-in versions")
     filters(run)
-    ai = commands.add_parser("review", help="send an existing run to Codex")
-    ai.add_argument("--run", required=True)
-    ai.add_argument("--db", default="probe.sqlite")
+    ai = commands.add_parser("review", help="write an existing run's report with a Codex assessment")
+    export = commands.add_parser("report", help="write an existing run's report offline")
+    for parser in (ai, export):
+        parser.add_argument("--run", required=True, type=uuid.UUID, help="recorded run UUID")
+        parser.add_argument("--db", default="probe.sqlite")
+    for parser in (run, ai, export):
+        parser.add_argument("-o", "--output", type=Path, help="Markdown file (default: beside the database)")
     args = p.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     os.umask(0o077)
-    if args.command == "review":
-        with closing(sqlite3.connect(args.db)) as db:
-            review(db, args.run)
-        return 0
+    if args.command in ("review", "report"):
+        uri = Path(args.db).resolve().as_uri() + "?mode=ro"
+        try:
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                db.execute("BEGIN")
+                recorded = load_run(db, str(args.run))
+            return 0 if publish(args, recorded, args.command == "review") else 1
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            print(f"Could not write report: {exc}", file=sys.stderr)
+            return 1
     if args.suite not in ("versions", "all") and (args.include_hello or args.include_intune):
         p.error("--include-hello and --include-intune require the versions suite")
     if args.suite == "versions" and (args.start != 1 or args.limit is not None or args.device or
@@ -76,8 +110,15 @@ def main(argv=None):
     if args.suite in ("all", "broker", "versions") and not args.username:
         p.error("--username is required for broker and version tests")
     tenant = str(args.tenant)
-    report = Report(args.db, tenant)
-    stopped = False
+    if args.output:
+        try:
+            path = report_path(args.db, None, args.output)
+            if not path.parent.is_dir() or path.is_dir():
+                p.error("--output must name a file in an existing directory")
+        except ValueError as exc:
+            p.error(str(exc))
+    report = Report(args.db, tenant, args.suite)
+    status, reason = "Completed", None
     try:
         if args.suite in ("metadata", "all"):
             discovery.metadata(tenant, report)
@@ -89,28 +130,26 @@ def main(argv=None):
             if args.suite in ("versions", "all"):
                 versions.run(session, tenant, args.username, report, args.interval, args.include_hello, args.include_intune)
             if args.suite in ("broker", "all"):
-                logging.info("Up to %d additional test devices will be joined", len(cases))
                 broker.run(session, cases, report, args.interval)
     except StopRun as exc:
-        stopped = True
-        logging.error("Run stopped: %s", exc)
+        status, reason = "Stopped", str(exc)
     except KeyboardInterrupt:
-        stopped = True
-        logging.warning("Interrupted. Recorded observations are available for review.")
+        status, reason = "Interrupted", "Interrupted by the runner"
     except Exception as exc:
-        stopped = True
+        status, reason = "Stopped", "Runner error (see diagnostics)"
         try:
             report.error("runner", args.suite, exc)
         except StopRun:
             pass
+    try:
+        report.finish(status, reason)
+        published = publish(args, load_run(report.db, report.run), args.codex)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"Could not write report for run {report.run}: {exc}", file=sys.stderr)
+        return 1
     finally:
-        logging.info("Run %s: %d new findings, %d diagnostics", report.run, report.new, report.errors)
-        try:
-            if args.codex:
-                review(report.db, report.run)
-        finally:
-            report.db.close()
-    return 1 if stopped else (2 if report.new else 0)
+        report.db.close()
+    return 1 if status != "Completed" or not published else (2 if report.new else 0)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
 
 from entra_probe import broker, crypto, discovery
-from entra_probe.report import Report, StopRun, review
+from entra_probe.report import Report, StopRun, load_run, review
 
 
 def encoded(data):
@@ -143,8 +143,9 @@ class Evidence(unittest.TestCase):
     def test_error_and_routine_evidence_reach_codex_verbatim(self):
         self.tenant.reject = True
         broker.run(self.tenant, self.cases, self.report, 0)
-        with patch("entra_probe.report.subprocess.run") as invoke:
-            review(self.report.db, self.report.run)
+        reply = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Reviewed"}})
+        with patch("entra_probe.report.subprocess.run", return_value=SimpleNamespace(stdout=reply)) as invoke:
+            self.assertEqual(review(load_run(self.report.db, self.report.run).events), "Reviewed")
         batch = json.loads(invoke.call_args.kwargs["input"])
         self.assertTrue(any(e["outcome"] == "certificate key matched" for e in batch))
         self.assertEqual(batch[-1]["evidence"]["body"], '  {"note":"confidential tenant detail"}\n')
